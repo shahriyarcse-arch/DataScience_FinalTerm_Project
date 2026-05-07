@@ -1,0 +1,934 @@
+---
+title: 'Stroke Risk Analysis: Which Lifestyle Factor Is the Biggest Threat?'
+author: "Shamim Shahriyar"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    theme: flatly
+    highlight: tango
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+  pdf_document:
+    toc: true
+group: Group 6
+---
+
+```{r setup, include=FALSE}
+# Global chunk options — apply to all code chunks
+knitr::opts_chunk$set(
+  echo    = TRUE,     # show code
+  warning = FALSE,    # hide warnings
+  message = FALSE,    # hide package messages
+  fig.align = "center"
+)
+
+# Set seed here so every random result is reproducible
+set.seed(42)
+```
+
+
+# Introduction
+
+1. Predict whether a patient will have a stroke (Classification task).
+2. Find out **which lifestyle factor contributes the most** to stroke risk.
+
+---
+
+# Install & Load Packages
+
+```{r packages}
+
+# ── Load all libraries ────────────────────────────────────────────────────────
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(moments)
+library(corrplot)
+library(caret)
+library(randomForest)
+library(pROC)
+library(scales)
+library(forcats)
+library(gridExtra)
+library(knitr)
+library(kableExtra)
+```
+
+---
+
+# A. Data Collection
+
+```{r load-data}
+# ── Load dataset directly from GitHub (no local path needed) ─────────────────
+url <- paste0(
+  "https://raw.githubusercontent.com/shahriyarcse-arch/",
+  "DataScience_FinalTerm_Project/main/",
+  "healthcare-dataset-stroke-data.csv"
+)
+
+stroke_raw <- read.csv(url, na.strings = c("NA", "N/A", "", " "),
+                       stringsAsFactors = FALSE)
+
+cat("Dataset loaded successfully!\n")
+cat("Rows:", nrow(stroke_raw), "\n")
+cat("Columns:", ncol(stroke_raw), "\n")
+```
+
+## View First Few Rows
+
+```{r head}
+# Show the first 6 rows
+head(stroke_raw)
+```
+
+## Dataset Shape & Column Names
+
+```{r shape}
+# Number of rows and columns
+dim(stroke_raw)
+
+# Column names
+colnames(stroke_raw)
+```
+
+## Data Types
+
+```{r structure}
+# Data types of each column
+str(stroke_raw)
+```
+
+## Basic Summary Statistics
+
+```{r summary}
+# Min, Max, Mean, Median for all columns
+summary(stroke_raw)
+```
+
+---
+
+# B. Exploratory Data Analysis (EDA)
+
+## Numeric Feature Statistics
+
+```{r numeric-stats}
+# Convert bmi to numeric first (it loads as character due to "N/A" values)
+stroke_raw$bmi <- as.numeric(stroke_raw$bmi)
+
+# Select numeric columns
+numeric_cols <- stroke_raw %>% select(age, avg_glucose_level, bmi)
+
+# Mean for all numeric columns
+cat("── Mean ──\n")
+sapply(numeric_cols, mean, na.rm = TRUE)
+```
+
+```{r numeric-stats2}
+# Median for all numeric columns
+cat("── Median ──\n")
+sapply(numeric_cols, median, na.rm = TRUE)
+```
+
+```{r numeric-stats3}
+# Standard deviation for all numeric columns
+cat("── Standard Deviation ──\n")
+sapply(numeric_cols, sd, na.rm = TRUE)
+```
+
+```{r numeric-stats4}
+# Skewness for all numeric columns
+cat("── Skewness ──\n")
+sapply(numeric_cols, skewness, na.rm = TRUE)
+```
+
+## Frequency Tables for Categorical Variables
+
+```{r freq-tables}
+# How many patients in each category
+table(stroke_raw$gender)
+table(stroke_raw$work_type)
+table(stroke_raw$smoking_status)
+table(stroke_raw$ever_married)
+table(stroke_raw$Residence_type)
+```
+
+## Target Variable Distribution (Stroke vs No Stroke)
+
+```{r class-dist, fig.height=4}
+# Count stroke vs no-stroke patients
+stroke_counts <- stroke_raw %>%
+  count(stroke) %>%
+  mutate(
+    label = ifelse(stroke == 1, "Stroke", "No Stroke"),
+    pct   = paste0(round(n / sum(n) * 100, 1), "%")
+  )
+
+ggplot(stroke_counts, aes(x = label, y = n, fill = label)) +
+  geom_bar(stat = "identity", width = 0.5, show.legend = FALSE) +
+  geom_text(aes(label = paste0(n, "\n(", pct, ")")),
+            vjust = -0.3, size = 4.5, fontface = "bold") +
+  scale_fill_manual(values = c("No Stroke" = "#2ecc71", "Stroke" = "#e74c3c")) +
+  labs(
+    title    = "Class Distribution: Stroke vs No Stroke",
+    subtitle = "Dataset is highly imbalanced — only ~4.9% stroke cases",
+    x = NULL, y = "Number of Patients"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+> **Note:** The dataset is highly imbalanced. Only ~4.9% of patients had a stroke.
+> We will handle this during modeling using SMOTE.
+
+## Histogram — Age Distribution by Stroke Status
+
+```{r hist-age, fig.height=4}
+# Add a label column for plotting
+stroke_raw$stroke_label <- ifelse(stroke_raw$stroke == 1, "Stroke", "No Stroke")
+
+ggplot(stroke_raw, aes(x = age, fill = stroke_label)) +
+  geom_histogram(bins = 35, alpha = 0.7, position = "identity") +
+  scale_fill_manual(values = c("No Stroke" = "#3498db", "Stroke" = "#e74c3c")) +
+  labs(
+    title = "Age Distribution by Stroke Status",
+    subtitle = "Stroke patients are generally older",
+    x = "Age (years)", y = "Count", fill = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Histogram — Glucose & BMI Distribution
+
+```{r hist-glucose-bmi, fig.height=4}
+# Glucose histogram
+p1 <- ggplot(stroke_raw, aes(x = avg_glucose_level, fill = stroke_label)) +
+  geom_histogram(bins = 35, alpha = 0.7, position = "identity") +
+  scale_fill_manual(values = c("No Stroke" = "#3498db", "Stroke" = "#e74c3c")) +
+  labs(title = "Average Glucose Level", x = "Glucose (mg/dL)",
+       y = "Count", fill = NULL) +
+  theme_minimal(base_size = 11)
+
+# BMI histogram
+p2 <- ggplot(stroke_raw, aes(x = bmi, fill = stroke_label)) +
+  geom_histogram(bins = 35, alpha = 0.7, position = "identity") +
+  scale_fill_manual(values = c("No Stroke" = "#3498db", "Stroke" = "#e74c3c")) +
+  labs(title = "BMI Distribution", x = "BMI",
+       y = "Count", fill = NULL) +
+  theme_minimal(base_size = 11)
+
+grid.arrange(p1, p2, ncol = 2,
+             top = "Glucose and BMI Distributions by Stroke Status")
+```
+
+## Boxplot — Outlier Detection
+
+```{r boxplot-outliers, fig.height=4}
+# Reshape to long format for easy plotting
+stroke_long <- stroke_raw %>%
+  select(age, avg_glucose_level, bmi) %>%
+  pivot_longer(everything(), names_to = "Feature", values_to = "Value")
+
+ggplot(stroke_long, aes(x = Feature, y = Value, fill = Feature)) +
+  geom_boxplot(alpha = 0.7, outlier.colour = "#e74c3c",
+               outlier.shape = 16, outlier.size = 1.5) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Boxplot — Detecting Outliers in Numeric Features",
+    x = NULL, y = "Value"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none",
+        plot.title = element_text(face = "bold"))
+```
+
+## Bar Chart — Stroke Rate by Categorical Features
+
+```{r bar-smoking, fig.height=4}
+# Stroke rate by smoking status
+smoke_summary <- stroke_raw %>%
+  group_by(smoking_status) %>%
+  summarise(stroke_rate = mean(stroke, na.rm = TRUE), .groups = "drop")
+
+ggplot(smoke_summary,
+       aes(x = fct_reorder(smoking_status, stroke_rate),
+           y = stroke_rate, fill = stroke_rate)) +
+  geom_bar(stat = "identity", width = 0.6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(stroke_rate * 100, 1), "%")),
+            hjust = -0.2, size = 4) +
+  scale_fill_gradient(low = "#f9ca24", high = "#e74c3c") +
+  scale_y_continuous(labels = percent_format(),
+                     limits = c(0, max(smoke_summary$stroke_rate) * 1.35)) +
+  coord_flip() +
+  labs(
+    title = "Stroke Rate by Smoking Status",
+    x = "Smoking Status", y = "Stroke Rate (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+```{r bar-worktype, fig.height=4}
+# Stroke rate by work type
+work_summary <- stroke_raw %>%
+  group_by(work_type) %>%
+  summarise(stroke_rate = mean(stroke, na.rm = TRUE), .groups = "drop")
+
+ggplot(work_summary,
+       aes(x = fct_reorder(work_type, stroke_rate),
+           y = stroke_rate, fill = stroke_rate)) +
+  geom_bar(stat = "identity", width = 0.6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(stroke_rate * 100, 1), "%")),
+            hjust = -0.2, size = 4) +
+  scale_fill_gradient(low = "#f9ca24", high = "#e74c3c") +
+  scale_y_continuous(labels = percent_format(),
+                     limits = c(0, max(work_summary$stroke_rate) * 1.35)) +
+  coord_flip() +
+  labs(
+    title = "Stroke Rate by Work Type",
+    x = "Work Type", y = "Stroke Rate (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Scatter Plot — Age vs Glucose (coloured by Stroke)
+
+```{r scatter, fig.height=4}
+ggplot(stroke_raw, aes(x = age, y = avg_glucose_level,
+                       colour = stroke_label, alpha = stroke_label)) +
+  geom_point(size = 1.2) +
+  scale_colour_manual(values = c("No Stroke" = "#95a5a6", "Stroke" = "#e74c3c")) +
+  scale_alpha_manual(values = c("No Stroke" = 0.3, "Stroke" = 0.9)) +
+  labs(
+    title    = "Age vs Average Glucose Level",
+    subtitle = "Stroke patients tend to be older with higher glucose",
+    x = "Age", y = "Average Glucose Level (mg/dL)",
+    colour = NULL, alpha = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Correlation Matrix
+
+```{r correlation, fig.height=5}
+# Select numeric columns for correlation
+cor_data <- stroke_raw %>%
+  select(age, avg_glucose_level, bmi, hypertension, heart_disease, stroke) %>%
+  na.omit()
+
+# Calculate correlation matrix
+cor_matrix <- cor(cor_data)
+
+# Plot heatmap
+corrplot(cor_matrix,
+         method      = "color",
+         type        = "upper",
+         addCoef.col = "black",
+         number.cex  = 0.75,
+         tl.col      = "black",
+         tl.srt      = 45,
+         title       = "Correlation Matrix of Numeric Features",
+         mar         = c(0, 0, 2, 0))
+```
+
+## Missing Values Detection
+
+```{r missing-values}
+# Count missing values in each column
+cat("Missing values per column:\n")
+colSums(is.na(stroke_raw))
+```
+
+---
+
+# C. Data Preprocessing
+
+## Step 1 — Drop Unnecessary Column
+
+```{r drop-id}
+# Remove patient ID — it has no predictive value
+# Also remove the label column we created for plotting
+stroke_df <- stroke_raw %>% select(-id, -stroke_label)
+
+cat("Columns after removing id:\n")
+colnames(stroke_df)
+```
+
+## Step 2 — Handle Missing Values
+
+```{r handle-missing}
+cat("Missing values BEFORE imputation:\n")
+colSums(is.na(stroke_df))
+
+# Fill missing BMI values with the median (median is better than mean for skewed data)
+bmi_median <- median(stroke_df$bmi, na.rm = TRUE)
+stroke_df$bmi[is.na(stroke_df$bmi)] <- bmi_median
+
+cat("\nMissing values AFTER imputation:\n")
+colSums(is.na(stroke_df))
+```
+
+## Step 3 — Remove Rare Category
+
+```{r remove-other}
+# Only 1 patient has gender = "Other" — remove to avoid problems in encoding
+stroke_df <- stroke_df %>% filter(gender != "Other")
+
+cat("Rows after removing gender = 'Other':", nrow(stroke_df), "\n")
+```
+
+## Step 4 — Handle Outliers (IQR Capping)
+
+```{r handle-outliers}
+# Show outliers using boxplot before treatment
+boxplot(stroke_df$avg_glucose_level,
+        main = "Glucose Level — Before Outlier Treatment",
+        col  = "lightblue")
+
+# IQR method — cap values instead of removing them
+cap_outliers <- function(x) {
+  Q1    <- quantile(x, 0.25, na.rm = TRUE)
+  Q3    <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_v <- IQR(x, na.rm = TRUE)
+  lower <- Q1 - 1.5 * IQR_v
+  upper <- Q3 + 1.5 * IQR_v
+  x[x > upper] <- upper
+  x[x < lower] <- lower
+  return(x)
+}
+
+stroke_df$avg_glucose_level <- cap_outliers(stroke_df$avg_glucose_level)
+stroke_df$bmi               <- cap_outliers(stroke_df$bmi)
+
+# Show after treatment
+boxplot(stroke_df$avg_glucose_level,
+        main = "Glucose Level — After Outlier Treatment",
+        col  = "lightgreen")
+
+cat("Outlier capping applied to avg_glucose_level and bmi.\n")
+```
+
+## Step 5 — Feature Engineering
+
+```{r feature-engineering}
+# Create new meaningful features from existing ones
+
+# 1. BMI Category (based on WHO standard thresholds)
+stroke_df$bmi_category <- case_when(
+  stroke_df$bmi < 18.5 ~ "Underweight",
+  stroke_df$bmi < 25   ~ "Normal",
+  stroke_df$bmi < 30   ~ "Overweight",
+  TRUE                 ~ "Obese"
+)
+
+# 2. Glucose Category (based on clinical diabetes thresholds)
+stroke_df$glucose_category <- case_when(
+  stroke_df$avg_glucose_level < 100  ~ "Normal",
+  stroke_df$avg_glucose_level < 126  ~ "Pre-diabetic",
+  TRUE                               ~ "Diabetic"
+)
+
+# 3. Age Group
+stroke_df$age_group <- case_when(
+  stroke_df$age < 18 ~ "Child",
+  stroke_df$age < 40 ~ "Young Adult",
+  stroke_df$age < 60 ~ "Middle Aged",
+  TRUE               ~ "Senior"
+)
+
+# 4. Combined cardiovascular risk score (sum of risk factors: 0 to 4)
+stroke_df$cardio_risk <- stroke_df$hypertension +
+  stroke_df$heart_disease +
+  as.integer(stroke_df$avg_glucose_level >= 126) +
+  as.integer(stroke_df$bmi >= 30)
+
+cat("New features created: bmi_category, glucose_category, age_group, cardio_risk\n")
+head(stroke_df[, c("bmi_category", "glucose_category", "age_group", "cardio_risk")], 5)
+```
+
+## Step 6 — Reduce Skewness (Log Transformation)
+
+```{r log-transform}
+cat("Skewness BEFORE log transform:\n")
+cat("  avg_glucose_level:", round(skewness(stroke_df$avg_glucose_level), 3), "\n")
+cat("  bmi              :", round(skewness(stroke_df$bmi), 3), "\n")
+
+# log1p is safe even if values are 0
+stroke_df$avg_glucose_level <- log1p(stroke_df$avg_glucose_level)
+stroke_df$bmi               <- log1p(stroke_df$bmi)
+
+cat("\nSkewness AFTER log transform:\n")
+cat("  avg_glucose_level:", round(skewness(stroke_df$avg_glucose_level), 3), "\n")
+cat("  bmi              :", round(skewness(stroke_df$bmi), 3), "\n")
+```
+
+## Step 7 — Encode Categorical Variables
+
+```{r encode}
+# List of categorical columns to convert to factors
+cat_cols <- c("gender", "ever_married", "work_type", "Residence_type",
+              "smoking_status", "bmi_category", "glucose_category", "age_group")
+
+# Convert each to factor
+stroke_df[cat_cols] <- lapply(stroke_df[cat_cols], as.factor)
+
+# Convert target (stroke) to factor with meaningful labels
+stroke_df$stroke <- factor(stroke_df$stroke,
+                           levels = c(0, 1),
+                           labels = c("No", "Yes"))
+
+cat("Categorical encoding done.\n")
+str(stroke_df)
+```
+
+## Step 8 — Normalize Numeric Features
+
+```{r normalize}
+# Min-Max normalization — scales all values between 0 and 1
+normalize <- function(x) {
+  (x - min(x, na.rm = TRUE)) / (max(x, na.rm = TRUE) - min(x, na.rm = TRUE))
+}
+
+stroke_df$age               <- normalize(stroke_df$age)
+stroke_df$avg_glucose_level <- normalize(stroke_df$avg_glucose_level)
+stroke_df$bmi               <- normalize(stroke_df$bmi)
+
+cat("Normalization applied. New ranges:\n")
+summary(stroke_df[, c("age", "avg_glucose_level", "bmi")])
+```
+
+## Final Dataset Check
+
+```{r final-check}
+# Final structure
+str(stroke_df)
+
+# Final summary
+summary(stroke_df)
+
+# Confirm no missing values remain
+cat("\nMissing values in final dataset:\n")
+colSums(is.na(stroke_df))
+```
+
+---
+
+# D. Modeling
+
+## Train / Test Split (80% / 20%)
+
+```{r split}
+set.seed(42)
+
+# createDataPartition keeps the same stroke ratio in both sets (stratified split)
+train_idx  <- createDataPartition(stroke_df$stroke, p = 0.80, list = FALSE)
+train_data <- stroke_df[ train_idx, ]
+test_data  <- stroke_df[-train_idx, ]
+
+cat("Training set size:", nrow(train_data), "\n")
+cat("Test set size    :", nrow(test_data), "\n")
+
+cat("\nStroke proportion in training set:\n")
+prop.table(table(train_data$stroke))
+
+cat("\nStroke proportion in test set:\n")
+prop.table(table(test_data$stroke))
+```
+
+## Model 1 — Logistic Regression (Baseline)
+
+```{r logistic-regression}
+set.seed(42)
+
+# 5-fold cross-validation with SMOTE to handle class imbalance
+ctrl <- trainControl(
+  method          = "cv",        # cross-validation
+  number          = 5,           # 5 folds
+  classProbs      = TRUE,        # needed for ROC
+  summaryFunction = twoClassSummary,
+  sampling        = "smote"      # oversample minority class
+)
+
+# Train logistic regression model
+logit_model <- train(
+  stroke ~ .,
+  data      = train_data,
+  method    = "glm",
+  family    = "binomial",
+  trControl = ctrl,
+  metric    = "ROC"
+)
+
+cat("Logistic Regression — Cross-Validation ROC-AUC:",
+    round(max(logit_model$results$ROC), 4), "\n")
+```
+
+## Model 2 — Random Forest with Hyperparameter Tuning (Main Model)
+
+```{r random-forest}
+set.seed(42)
+
+# Try different values of mtry (number of variables tried at each split)
+tune_grid <- expand.grid(mtry = c(2, 3, 4, 5, 6))
+
+# 5-fold CV with SMOTE
+ctrl_rf <- trainControl(
+  method          = "cv",
+  number          = 5,
+  classProbs      = TRUE,
+  summaryFunction = twoClassSummary,
+  sampling        = "smote",
+  savePredictions = "final"
+)
+
+# Train Random Forest
+rf_model <- train(
+  stroke ~ .,
+  data       = train_data,
+  method     = "rf",
+  trControl  = ctrl_rf,
+  tuneGrid   = tune_grid,
+  metric     = "ROC",
+  ntree      = 300,
+  importance = TRUE
+)
+
+cat("Best mtry value  :", rf_model$bestTune$mtry, "\n")
+cat("Best CV ROC-AUC  :", round(max(rf_model$results$ROC), 4), "\n")
+```
+
+## Tuning Plot — Random Forest
+
+```{r tuning-plot, fig.height=4}
+# This shows how ROC-AUC changes with different mtry values
+ggplot(rf_model) +
+  labs(
+    title    = "Random Forest — Hyperparameter Tuning",
+    subtitle = "5-Fold CV ROC-AUC for each mtry value",
+    x = "mtry (Variables per Split)",
+    y = "ROC-AUC (Cross-Validation)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+---
+
+# E. Evaluation & Interpretation
+
+## Predictions on Test Data
+
+```{r predictions}
+# Predicted class labels
+rf_pred_class    <- predict(rf_model,    newdata = test_data)
+logit_pred_class <- predict(logit_model, newdata = test_data)
+
+# Predicted probabilities (needed for ROC curve)
+rf_pred_prob    <- predict(rf_model,    newdata = test_data, type = "prob")[, "Yes"]
+logit_pred_prob <- predict(logit_model, newdata = test_data, type = "prob")[, "Yes"]
+```
+
+## Confusion Matrix — Random Forest
+
+```{r cm-rf}
+cm_rf <- confusionMatrix(rf_pred_class, test_data$stroke, positive = "Yes")
+print(cm_rf)
+```
+
+## Confusion Matrix — Logistic Regression
+
+```{r cm-logit}
+cm_logit <- confusionMatrix(logit_pred_class, test_data$stroke, positive = "Yes")
+print(cm_logit)
+```
+
+## Performance Metrics Comparison Table
+
+```{r metrics-table}
+# Build ROC objects
+roc_rf    <- roc(test_data$stroke, rf_pred_prob,
+                 levels = c("No", "Yes"), quiet = TRUE)
+roc_logit <- roc(test_data$stroke, logit_pred_prob,
+                 levels = c("No", "Yes"), quiet = TRUE)
+
+# Build comparison table
+metrics_df <- data.frame(
+  Model     = c("Random Forest", "Logistic Regression"),
+  Accuracy  = round(c(cm_rf$overall["Accuracy"],
+                      cm_logit$overall["Accuracy"]), 4),
+  Precision = round(c(cm_rf$byClass["Precision"],
+                      cm_logit$byClass["Precision"]), 4),
+  Recall    = round(c(cm_rf$byClass["Recall"],
+                      cm_logit$byClass["Recall"]), 4),
+  F1_Score  = round(c(cm_rf$byClass["F1"],
+                      cm_logit$byClass["F1"]), 4),
+  ROC_AUC   = round(c(auc(roc_rf), auc(roc_logit)), 4)
+)
+
+kable(metrics_df, row.names = FALSE,
+      caption = "Model Performance Comparison on Test Set") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"),
+                full_width = FALSE) %>%
+  row_spec(1, bold = TRUE, background = "#d5f5e3")
+```
+>Although Random Forest achieved higher overall accuracy, its recall for stroke cases was relatively low (~30.6%), meaning many true stroke patients were missed. Logistic Regression achieved much higher recall (~77.6%), making it more appropriate for medical screening where detecting stroke cases is more important than maximizing overall accuracy.
+
+> **Model Comparison:** Random Forest achieved higher Accuracy and slightly higher Precision, while Logistic Regression achieved substantially better Recall, F1-Score, and ROC-AUC.
+>
+> Since stroke prediction is a medical classification problem where detecting actual stroke patients is critical, Logistic Regression is considered the more suitable model despite its lower overall accuracy.
+
+## ROC Curve — Both Models
+
+```{r roc-curve, fig.height=5}
+# Build data frames for plotting
+roc_rf_df <- data.frame(
+  FPR   = 1 - roc_rf$specificities,
+  TPR   = roc_rf$sensitivities,
+  Model = paste0("Random Forest  (AUC = ", round(auc(roc_rf), 3), ")")
+)
+
+roc_logit_df <- data.frame(
+  FPR   = 1 - roc_logit$specificities,
+  TPR   = roc_logit$sensitivities,
+  Model = paste0("Logistic Reg.  (AUC = ", round(auc(roc_logit), 3), ")")
+)
+
+roc_all <- rbind(roc_rf_df, roc_logit_df)
+
+ggplot(roc_all, aes(x = FPR, y = TPR, colour = Model)) +
+  geom_line(size = 1.2) +
+  geom_abline(linetype = "dashed", colour = "grey60") +
+  scale_colour_manual(values = c("#e74c3c", "#2980b9")) +
+  labs(
+    title    = "ROC Curves — Random Forest vs Logistic Regression",
+    subtitle = "Higher and more leftward curve = better model",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)",
+    colour = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title      = element_text(face = "bold"),
+    legend.position = c(0.65, 0.2),
+    legend.background = element_rect(fill = "white", colour = "grey80")
+  )
+```
+
+---
+
+# F. Lifestyle Risk Factor Analysis
+
+> **Which lifestyle factor — smoking, BMI, or blood glucose — increases stroke risk the most?**
+
+## Variable Importance — Random Forest
+
+```{r var-importance, fig.height=5}
+# Extract variable importance from the trained Random Forest model
+imp_raw <- varImp(rf_model, scale = TRUE)$importance
+
+# varImp() may return columns named "Yes"/"No" or "Overall" depending on caret version.
+# We safely average all numeric columns to get one importance score per feature.
+imp_raw$Score   <- rowMeans(imp_raw[, sapply(imp_raw, is.numeric), drop = FALSE])
+imp_raw$Feature <- rownames(imp_raw)
+
+# Keep top 15 features sorted by score
+imp_top <- imp_raw[order(imp_raw$Score, decreasing = TRUE), ][1:15, ]
+
+ggplot(imp_top, aes(x = reorder(Feature, Score), y = Score, fill = Score)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  geom_text(aes(label = round(Score, 1)), hjust = -0.15, size = 3.5) +
+  scale_fill_gradient(low = "#f9ca24", high = "#e74c3c") +
+  coord_flip() +
+  labs(
+    title    = "Variable Importance — Random Forest (Top 15)",
+subtitle = "Higher score = stronger predictive importance in the model",    x = NULL, y = "Importance Score (0–100)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Stroke Rate by Smoking Status
+
+```{r stroke-by-smoking, fig.height=4}
+# Use the original raw data (before transformation) for clearer group comparisons
+# Recompute from stroke_raw (before preprocessing changed the values)
+raw_plot <- stroke_raw
+raw_plot$bmi <- as.numeric(raw_plot$bmi)
+
+# Stroke rate per smoking group
+smoke_df <- raw_plot %>%
+  filter(gender != "Other") %>%
+  group_by(smoking_status) %>%
+  summarise(
+    stroke_rate = mean(stroke, na.rm = TRUE),
+    n           = n(),
+    .groups     = "drop"
+  )
+
+ggplot(smoke_df, aes(x = fct_reorder(smoking_status, stroke_rate),
+                     y = stroke_rate, fill = stroke_rate)) +
+  geom_bar(stat = "identity", width = 0.6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(stroke_rate * 100, 1), "%  (n=", n, ")")),
+            hjust = -0.05, size = 3.8) +
+  scale_fill_gradient(low = "#f9ca24", high = "#c0392b") +
+  scale_y_continuous(labels = percent_format(),
+                     limits = c(0, max(smoke_df$stroke_rate) * 1.45)) +
+  coord_flip() +
+  labs(
+    title    = "Stroke Rate by Smoking Status",
+subtitle = "Former smokers show the highest observed stroke rate (possibly influenced by age differences)",    x = "Smoking Status", y = "Stroke Rate (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Stroke Rate by BMI Category
+
+```{r stroke-by-bmi, fig.height=4}
+bmi_df <- raw_plot %>%
+  filter(gender != "Other", !is.na(bmi)) %>%
+  mutate(bmi_category = case_when(
+    bmi < 18.5 ~ "Underweight",
+    bmi < 25   ~ "Normal",
+    bmi < 30   ~ "Overweight",
+    TRUE       ~ "Obese"
+  )) %>%
+  group_by(bmi_category) %>%
+  summarise(
+    stroke_rate = mean(stroke, na.rm = TRUE),
+    n           = n(),
+    .groups     = "drop"
+  ) %>%
+  mutate(bmi_category = factor(bmi_category,
+    levels = c("Underweight", "Normal", "Overweight", "Obese")))
+
+ggplot(bmi_df, aes(x = bmi_category, y = stroke_rate, fill = stroke_rate)) +
+  geom_bar(stat = "identity", width = 0.6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(stroke_rate * 100, 1), "%  (n=", n, ")")),
+            vjust = -0.4, size = 3.8) +
+  scale_fill_gradient(low = "#f9ca24", high = "#c0392b") +
+  scale_y_continuous(labels = percent_format(),
+                     limits = c(0, max(bmi_df$stroke_rate) * 1.35)) +
+  labs(
+    title    = "Stroke Rate by BMI Category",
+    subtitle = "Overweight and Obese groups show higher stroke rates",
+    x = "BMI Category", y = "Stroke Rate (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Stroke Rate by Glucose Category
+
+```{r stroke-by-glucose, fig.height=4}
+glucose_df <- raw_plot %>%
+  filter(gender != "Other") %>%
+  mutate(glucose_cat = case_when(
+    avg_glucose_level < 100 ~ "Normal",
+    avg_glucose_level < 126 ~ "Pre-diabetic",
+    TRUE                    ~ "Diabetic"
+  )) %>%
+  group_by(glucose_cat) %>%
+  summarise(
+    stroke_rate = mean(stroke, na.rm = TRUE),
+    n           = n(),
+    .groups     = "drop"
+  ) %>%
+  mutate(glucose_cat = factor(glucose_cat,
+    levels = c("Normal", "Pre-diabetic", "Diabetic")))
+
+ggplot(glucose_df, aes(x = glucose_cat, y = stroke_rate, fill = stroke_rate)) +
+  geom_bar(stat = "identity", width = 0.6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(stroke_rate * 100, 1), "%  (n=", n, ")")),
+            vjust = -0.4, size = 3.8) +
+  scale_fill_gradient(low = "#f9ca24", high = "#c0392b") +
+  scale_y_continuous(labels = percent_format(),
+                     limits = c(0, max(glucose_df$stroke_rate) * 1.35)) +
+  labs(
+    title    = "Stroke Rate by Glucose Category",
+    subtitle = "Diabetic patients have ~3x higher stroke rate than normal glucose patients",
+    x = "Glucose Category", y = "Stroke Rate (%)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+## Relative Risk Summary — The Final Answer
+
+```{r relative-risk, fig.height=4}
+# Calculate how many times MORE likely each high-risk group is vs their baseline
+rr_glucose <- glucose_df$stroke_rate[glucose_df$glucose_cat == "Diabetic"] /
+              glucose_df$stroke_rate[glucose_df$glucose_cat == "Normal"]
+
+rr_bmi     <- bmi_df$stroke_rate[bmi_df$bmi_category == "Obese"] /
+              bmi_df$stroke_rate[bmi_df$bmi_category == "Normal"]
+
+rr_smoking <- smoke_df$stroke_rate[smoke_df$smoking_status == "formerly smoked"] /
+              smoke_df$stroke_rate[smoke_df$smoking_status == "never smoked"]
+
+# Combine into one data frame
+risk_df <- data.frame(
+  Factor   = c("Blood Glucose\n(Diabetic vs Normal)",
+               "BMI\n(Obese vs Normal)",
+               "Smoking\n(Former vs Never)"),
+  Rel_Risk = c(rr_glucose, rr_bmi, rr_smoking)
+)
+
+ggplot(risk_df, aes(x = reorder(Factor, Rel_Risk), y = Rel_Risk, fill = Rel_Risk)) +
+  geom_bar(stat = "identity", width = 0.55, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(Rel_Risk, 2), "x more likely")),
+            hjust = -0.1, size = 4.2, fontface = "bold") +
+  scale_fill_gradient(low = "#f39c12", high = "#c0392b") +
+  coord_flip() +
+  ylim(0, max(risk_df$Rel_Risk) * 1.35) +
+  labs(
+    title    = "Relative Stroke Risk by Lifestyle Factor",
+    subtitle = "Compared to the low-risk group in each category",
+    x = NULL,
+    y = "Relative Risk (times more likely)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+---
+
+# G. Key Insights & Conclusions
+
+## Summary of Findings
+
+```{r findings}
+findings <- data.frame(
+  No = 1:7,
+  Finding = c(
+    "Age is the strongest single predictor of stroke. Risk increases sharply after age 60.",
+    "Blood glucose (Diabetic range >= 126 mg/dL) increases stroke risk ~2.85x vs normal glucose. It is the #1 modifiable risk factor.",
+   "Obese BMI patients show substantially higher stroke risk compared to patients with normal BMI.",
+    "Former smokers have ~1.66x higher stroke rate than never-smokers. Current smokers are slightly lower, likely due to age differences.",
+    "The combined cardiovascular risk score (hypertension + heart disease + glucose + BMI) is a strong composite predictor.",
+    "Gender and Residence type (Urban/Rural) have minimal independent impact on stroke.",
+    "Logistic Regression (AUC ~0.83) slightly outperformed Random Forest (AUC ~0.81). Logistic Regression also achieved much higher recall, making it more suitable for identifying stroke cases in medical screening scenarios."
+  )
+)
+
+kable(findings, col.names = c("#", "Finding"),
+      caption = "Key Findings from the Analysis") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = TRUE) %>%
+  column_spec(1, bold = TRUE, width = "2em")
+```
+
+---
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```
+
+---
+
+*End of Report — Introduction to Data Science Final Project*
